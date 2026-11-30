@@ -5,18 +5,25 @@
 #   - The default token is read-only; only the deploy job may publish to Pages.
 #   - Runs daily, on manual dispatch and on pushes to main. Never on pull
 #     requests, so outside code can't run with deploy permissions.
+#   - The daily run is started at 05:00 in Brasília by an outside scheduler
+#     calling the workflow_dispatch API with a token that can only run
+#     workflows in this repository. The token lives in that scheduler, not
+#     here (ADR 0044).
 #   - Actions are pinned to full commit SHAs (version in the comment).
 name: Build and deploy
 
 on:
   schedule:
-    # Every night, 05:17 UTC (02:17 in Brasília): stats, injuries and next
-    # week's projections. Off the hour on purpose: GitHub delays scheduled runs
-    # under load, most of all at the top of the hour (runs at "0 10" started
-    # 4-9 hours late). Early because runs at "17 9" still started 4-10 hours
-    # late, so the data was only refreshed in the afternoon.
+    # Fallback only (ADR 0044). The daily data comes from a manual dispatch
+    # sent at 05:00 in Brasília (08:00 UTC) by an outside scheduler: GitHub
+    # starts scheduled runs 7-10 hours late (runs at "17 5" started between
+    # 12:00 and 16:00 UTC), so on their own the values changed mid-morning,
+    # while people were using the site. This run does nothing when that
+    # dispatch already published today's data.
     - cron: "17 5 * * *"
+  # Manual runs and the 05:00 scheduler: always fresh data.
   workflow_dispatch:
+  # Pushes ship code with the data already published (see the build job).
   push:
     branches: [main]
 
@@ -28,7 +35,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Where the stats files come from: "build" them from Sleeper, "reuse" the
+  # published ones, or "skip" the run.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      data: ${{ steps.plan.outputs.data }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          data=build
+          if [ "$EVENT" = push ]; then
+            data=reuse
+          elif [ "$EVENT" = schedule ]; then
+            # Today's 05:00 run in Brasília. The concurrency group makes this
+            # run wait for one still going, so a success is all to look for.
+            since="$(date -u +%Y-%m-%d)T08:00:00Z"
+            done=$(gh api -X GET "repos/$REPO/actions/workflows/deploy.yml/runs" \
+              -f event=workflow_dispatch -f status=success -f created=">=$since" \
+              --jq .total_count)
+            if [ "$done" -gt 0 ]; then
+              data=skip
+              echo "::notice title=Daily build::Today's data was already published at 05:00; nothing to do"
+            else
+              echo "::warning title=Daily build::No 05:00 run today; building now (check the outside scheduler)"
+            fi
+          fi
+          echo "data=$data" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.data != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -47,12 +91,29 @@ jobs:
           pip install --require-hashes -r pipeline/requirements.txt
           pip install --no-deps -e pipeline
 
+      # A merged pull request must not change the values in the middle of the
+      # day: a push keeps the stats files already published. When they can't
+      # be fetched (a new copy of the site), they are built instead.
+      - name: Reuse the published stats files
+        id: reuse
+        if: needs.plan.outputs.data == 'reuse'
+        continue-on-error: true
+        env:
+          SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+        run: |
+          for sport in nfl nba; do
+            mkdir -p "web/public/data/$sport"
+            curl -sSf --retry 3 -o "web/public/data/$sport/stats.json" "$SITE/data/$sport/stats.json"
+          done
+
       - name: Build the stats file
+        if: needs.plan.outputs.data == 'build' || steps.reuse.outcome == 'failure'
         run: python -m trade_huddle_data build
 
       # The NBA must not hold up the NFL: when Sleeper's NBA data fails, the
       # NBA file already published is kept for one more day.
       - name: Build the NBA stats file
+        if: needs.plan.outputs.data == 'build' || steps.reuse.outcome == 'failure'
         env:
           PUBLISHED: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/nba/stats.json
         run: |

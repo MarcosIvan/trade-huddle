@@ -46,5 +46,6 @@ later one changes it, the later one says what it replaces.
 | [0037](0037-matchup-labels-in-five-levels.md)         | Matchup labels in five levels                                           |
 | [0038](0038-why-each-trade-idea-helps.md)             | Why each trade idea helps, in one line                                  |
 | [0043](0043-dependency-cooldown.md)                   | Dependency updates wait 14 days after release                           |
+| [0044](0044-daily-build-on-time.md)                   | The daily build starts at 05:00 in Brasília; values change only then    |
 
 How the pieces fit together: [architecture.md](../architecture.md).
