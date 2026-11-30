@@ -5,7 +5,7 @@ happens in the visitor's browser; the only server-side work is a daily job
 that builds a public stats file.
 
 ```
-                 GitHub Actions (daily, 05:17 UTC, and on every push to main)
+                 GitHub Actions (daily, 08:00 UTC; pushes reuse the data)
                 ┌───────────────────────────────────────────────────────────┐
  Sleeper API ──▶│ pipeline/  (Python) ──▶ web/public/data/<sport>/stats.json│
  (public, no    │ web/       (Next.js static export + CSP by hash)          │
